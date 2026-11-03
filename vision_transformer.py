@@ -25,12 +25,6 @@ class PatchAndEmbed(torch.nn.Module):
                                                stride=patch_size,
                                                padding=0)
         
-        self.patches_freq = torch.nn.Conv2d(in_channels=in_channels,
-                                            out_channels=embedding_dim,
-                                            kernel_size=patch_size,
-                                            stride=patch_size,
-                                            padding=0)
-        
         self.class_embed = torch.nn.Parameter(torch.randn(1, 1, embedding_dim),
                                               requires_grad=True)
         
@@ -180,6 +174,7 @@ class ViT(torch.nn.Module):
                  in_channels:int=3,
                  patch_size:int=16,
                  num_transformer_layers:int=12,
+                 num_decoder_layers:int=2,
                  embedding_dim:int=768,
                  mlp_size:int=3072,
                  num_heads:int=12,
@@ -199,6 +194,7 @@ class ViT(torch.nn.Module):
         self.in_channels = in_channels
         self.phase = phase
         self.norm_pix = norm_pix
+        num_patches = (img_size // patch_size) ** 2
         
         self.mask_token = torch.nn.Parameter(torch.zeros(1, 1, embedding_dim))
         torch.nn.init.normal_(self.mask_token, std=0.02)
@@ -220,10 +216,26 @@ class ViT(torch.nn.Module):
                                  num_heads=num_heads) for _ in range(num_transformer_layers)]
         )
         
-        self.projection_head = MIMHead(embedding_dim=embedding_dim,
-                                       patch_size=patch_size,
-                                       in_channels=in_channels,
-                                       mode=projection_head_mode)
+        if phase == "pretraining":
+            self.decoder_pos_embed = torch.nn.Parameter(torch.zeros(1, num_patches, embedding_dim))
+            torch.nn.init.normal_(self.decoder_pos_embed, std=0.02)
+            
+            self.transformer_decoder = torch.nn.Sequential(
+                *[TransformerEncoder(embedding_dim=embedding_dim,
+                                     mlp_size=mlp_size,
+                                     mlp_dropout=mlp_dropout,
+                                     attn_dropout=attn_dropout,
+                                     num_heads=num_heads) for _ in range(num_decoder_layers)]
+            )
+            
+            self.projection_head = MIMHead(embedding_dim=embedding_dim,
+                                           patch_size=patch_size,
+                                           in_channels=in_channels,
+                                           mode=projection_head_mode)
+        else:
+            self.decoder_pos_embed = None
+            self.transformer_decoder = None
+            self.projection_head = None
         
         self.classifier_head = torch.nn.Sequential(
             torch.nn.LayerNorm(embedding_dim),
@@ -282,19 +294,22 @@ class ViT(torch.nn.Module):
         return loss
         
     def forward(self, x):
-        patches = self.extract_patches(x)
-        x = self.patch_and_embed(x)
-        x = self.embedding_dropout(x)
-        
         if self.phase == "pretraining":
+            patches = self.extract_patches(x)
+            x = self.patch_and_embed(x)
+            x = self.embedding_dropout(x)
             x_masked, mask, ids_restore = self.random_masking(x)
             x_encoded = self.transformer_encoder(x_masked)
             x_full = self.restore_mask(x_encoded, self.mask_token, ids_restore)
-            pred = self.projection_head(x_full)
+            x_full = x_full + self.decoder_pos_embed
+            x_decoded = self.transformer_decoder(x_full)
+            pred = self.projection_head(x_decoded)
             loss = self.compute_loss(pred, patches, mask)
-            return pred, loss
+            return pred, loss, mask
         
         elif self.phase == "finetuning":
+            x = self.patch_and_embed(x)
+            x = self.embedding_dropout(x)
             x = self.transformer_encoder(x)
             class_token = x[:, -1]
             logits = self.classifier_head(class_token)

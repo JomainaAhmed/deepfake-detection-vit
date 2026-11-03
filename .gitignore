@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+*.class
+*.ipynb_checkpoints
+
+# Model weights & Checkpoints (large binary files)
+*.pt
+*.pth
+!checkpoints/.gitkeep
+!models/.gitkeep
+
+# Dataset folders
+data/*
+!data/pretraining/.gitkeep
+!data/finetuning/Train/.gitkeep
+!data/finetuning/Validation/.gitkeep
+!data/finetuning/Test/.gitkeep
+
+# Generated Outputs & Visualizations
+results/*
+!results/.gitkeep
+visualizations/*
+!visualizations/.gitkeep
+recon_range.txt
+
+# Environments & IDEs
+.vscode/
+.idea/
+.venv/
+env/

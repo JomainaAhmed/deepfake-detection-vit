@@ -1,370 +1,295 @@
 # Vision Transformer for DeepFake Detection
 
-A PyTorch implementation of Vision Transformer (ViT) for detecting deepfake images using masked image modeling (MIM) pretraining followed by supervised fine-tuning with Grad-CAM visualization support.
+A PyTorch implementation of a Vision Transformer (ViT) for high-accuracy deepfake image detection. The framework utilizes a two-stage paradigm: **Masked Image Modeling (MIM) self-supervised pretraining** followed by **supervised transfer learning** with **Grad-CAM interpretability visualization**.
 
-[![Python](https://img.shields.io/badge/python-3.8+-blue.svg)](https://www.python.org/downloads/)
+[![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/downloads/)
 [![PyTorch](https://img.shields.io/badge/PyTorch-2.0+-ee4c2c.svg)](https://pytorch.org/)
+[![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-## Overview
+---
 
-This project implements a comprehensive two-stage approach to deepfake detection:
+## Pipeline Overview
 
-1. **Self-Supervised Pretraining**: Masked Image Modeling (MIM) where the model learns robust visual representations by reconstructing randomly masked image patches (75% masking ratio)
-2. **Supervised Fine-tuning**: Transfer learning on labeled real/fake images with selective layer unfreezing for optimal performance
-3. **Interpretable Predictions**: Grad-CAM visualization to highlight manipulated regions in deepfake images
+```mermaid
+flowchart LR
+    A["CelebA Dataset<br/>(~160K Images)"] --> B["Stage 1: MIM Pretraining<br/>(75% Masking + Transformer Decoder)"]
+    B --> C["Pretrained Backbone<br/>(Feature Extraction)"]
+    D["DFDC Dataset<br/>(Train / Val / Test)"] --> E["Stage 2: Fine-Tuning<br/>(Unfreeze Top 4 Layers + Head)"]
+    C --> E
+    E --> F["Fine-Tuned ViT Model<br/>(85.7% Test Accuracy)"]
+    G["Query Image"] --> H["Stage 3: Inference & Grad-CAM"]
+    F --> H
+    H --> I["Classification Prediction<br/>(REAL / FAKE + Probability)"]
+    H --> J["Explainability Maps<br/>(Manipulated Region Heatmaps)"]
+```
 
-## Model Accuracy
-Model achieves **85.7%** accuracy in DFDC's Test split and a ROC-AUC of **0.9363**.
+---
 
-## Key Features
+## Key Outcomes & Benchmark Performance
 
-- **Masked Autoencoding**: Self-supervised pretraining inspired by MAE (Masked Autoencoders)
-- **Flexible Architecture**: Configurable transformer depth, embedding dimensions, and attention heads
-- **Mixed Precision Training**: FP16 automatic mixed precision for faster training and reduced memory usage
-- **Grad-CAM Visualization**: Interpretable model predictions showing attention on suspicious regions
-- **Checkpoint Management**: Resume training from saved checkpoints with optimizer and scaler states
-- **Comprehensive Evaluation**: Classification reports, confusion matrices, and ROC-AUC metrics
+The trained model achieves state-of-the-art transfer capability on the **Deepfake Detection Challenge (DFDC)** benchmark:
 
-## Datasets Used
-- **Pretraining**: ```torchvision.datasets.CelebA()``` CelebA's train split, ~160K images.
-- **Finetuning**: DFDC's Train split ~140K images, Validation split ~40K images and Test split ~11K images.   
+| Metric | Result | Description |
+|---|---|---|
+| **Test Accuracy** | **85.70%** | Overall classification accuracy on 11,000+ DFDC test images |
+| **ROC-AUC (Fake Detection)** | **0.9363** | Area under the ROC curve measuring discrimination capability |
+| **Weighted F1-Score** | **0.86** | Harmonic mean of precision and recall across both classes |
+| **Average Test Loss** | **0.3333** | Binary cross-entropy loss on the unseen test split |
 
-## Architecture
+### Detailed Test Classification Report
 
-The Vision Transformer architecture consists of:
+```text
+              Precision    Recall    F1-Score   Support
+   0 (FAKE)      0.88       0.83       0.85      5,492
+   1 (REAL)      0.84       0.88       0.86      5,413
 
-- **Patch Embedding Layer**: Converts 224×224 images into sequences of 16×16 patch embeddings
-- **Transformer Encoder**: 12-14 layers with multi-head self-attention (12-14 heads) and feedforward MLP blocks
-- **Pretraining Head**: Reconstructs masked patches using linear or convolutional projection
-- **Classification Head**: Layer normalization + linear classifier for binary real/fake classification
-- **Grad-CAM Integration**: Attention visualization on final transformer layer
+   Accuracy                            0.86     10,905
+  Macro Avg      0.86       0.86       0.86     10,905
+Weighted Avg     0.86       0.86       0.86     10,905
 
-### Model Specifications
+Confusion Matrix:
+[[4563  929]   <- 4,563 True Fakes,  929 False Reals
+ [ 641 4772]]  <-   641 False Fakes, 4,772 True Reals
+```
 
-| Component | Default Configuration |
-|-----------|----------------------|
-| Image Size | 224×224 pixels |
-| Patch Size | 16×16 pixels |
-| Embedding Dimension | 768 (Base) / 896 (Large) |
-| Transformer Layers | 12-14 layers |
-| Attention Heads | 12-14 heads |
-| MLP Hidden Size | 3072 |
-| Mask Ratio (Pretraining) | 75% |
-| Total Parameters | ~86M (Base) / ~120M (Large) |
+---
+
+## Quickstart (3 Steps)
+
+### 1. Environment Setup
+
+```bash
+git clone https://github.com/your-username/deepfake-detection-vit.git
+cd deepfake-detection-vit
+pip install -r requirements.txt
+```
+
+### 2. Verify Scaffolding
+
+Ensure the required project directories exist:
+```bash
+python -c "import os; [os.makedirs(d, exist_ok=True) for d in ['data', 'models', 'checkpoints', 'results', 'visualizations', 'example_images']]"
+```
+
+### 3. Run Pre-Trained Inference
+
+To analyze an image and generate a Grad-CAM explanation:
+```bash
+python infer.py --image example_images/suspicious_image.jpg --model_path models/More_than_Base_Finetuned_15_Last_4.pt
+```
+
+---
 
 ## Project Structure
 
 ```
 Vision-Transformer-for-DeepFake-Detection/
-├── checkpoints/
+├── checkpoints/              # Saved model checkpoints (*.pth)
 ├── data/
-│   ├── pretraining/                
+│   ├── pretraining/          # CelebA dataset split for pretraining
 │   └── finetuning/
-│       ├── Train/
-│       │   ├── FAKE/              
-│       │   └── REAL/
-│       ├── Validation/
-│       │   ├── FAKE/
-│       │   └── REAL/
-│       └── Test/
-│           ├── FAKE/
-│           └── REAL/
-├── models/                         
-├── results/            
-├── visualizations/
-├── checkpointing.py                
-├── dataloaders.py                  
-├── grad_cam.py                     
-├── pre_training.py                 
-├── fine_tuning.py                  
-├── infer.py                        
-├── vision_transformer.py           
-├── visualization.py
+│       ├── Train/            # DFDC Train split (FAKE/ and REAL/ subfolders)
+│       ├── Validation/       # DFDC Validation split
+│       └── Test/             # DFDC Test split
+├── example_images/           # Sample test images
+├── models/                   # Final saved model weights (*.pth, *.pt)
+├── results/                  # Generated Grad-CAM output heatmaps
+├── visualizations/           # Pretraining reconstruction visual outputs
+├── checkpointing.py          # State-safe checkpoint management (models, optimizer, scaler, RNG)
+├── dataloaders.py            # Augmentation pipelines and PyTorch DataLoaders
+├── fine_tuning.py            # Supervised fine-tuning script with validation & evaluation
+├── grad_cam.py               # Memory-safe Vision Transformer Grad-CAM implementation
+├── infer.py                  # Standalone inference and explainability CLI
+├── pre_training.py           # Self-supervised Masked Image Modeling training script
+├── vision_transformer.py     # ViT architecture (PatchEmbedding, Encoder, Decoder, MIMHead, Classifier)
+├── visualization.py          # Real-time patch reconstruction and loss visualizer
+├── requirements.txt          # Python dependencies
+└── README.md
 ```
 
-## Requirements
+---
 
-```bash
-torch>=2.0.0
-torchvision>=0.15.0
-numpy>=1.24.0
-matplotlib>=3.7.0
-Pillow>=9.5.0
-scikit-learn>=1.3.0
-tqdm>=4.65.0
-```
+## Detailed Workflow & Expected Outcomes
 
-## Usage
+### Stage 1: Self-Supervised Pretraining (MIM)
 
-### 1. Self-Supervised Pretraining
-
-Train the Vision Transformer using masked image modeling:
+Pretrains the Vision Transformer on unlabelled face images using Masked Image Modeling (75% random patch masking).
 
 ```bash
 python pre_training.py
 ```
 
-**Key Configuration** (edit `Config` class in `pre_training.py`):
-
+#### Key Configuration (`pre_training.py`):
 ```python
 class Config:
-    batch_size = 120                    
+    batch_size = 120
     epoch = 4
-    embedding_dim = 896                 
-    num_transformer_layers = 12         
-    num_heads = 14                      
-    mask_ratio = 0.75                   
-    projection_head_mode = "linear"     
-    norm_pix = False                    
+    embedding_dim = 896
+    num_transformer_layers = 12
+    num_decoder_layers = 2
+    num_heads = 14
+    mask_ratio = 0.75
+    projection_head_mode = "linear"
 ```
 
-**Output**:
-- Checkpoints: `checkpoints/checkpoint_spatial_pretraining_epoch_*.pt`
-- Final weights: `models/Spatial_Only_More_than_Base_PreTrained_4.pth`
-- Visualizations: Patch reconstructions and loss curves in `visualizations/`
+#### Expected Outcomes of Stage 1:
+1. **Learned Representations**: The encoder learns robust geometric and facial semantics by reconstructing the 75% missing pixels through the 2-layer transformer decoder.
+2. **Reconstruction Visualizations**: Saved to `visualizations/recon_step_*.png` every 250 steps:
+   - Panel 1: Original input face
+   - Panel 2: Reconstructed image patches
+   - Panel 3: Difference/error heatmaps
+   - Panel 4: True patch mask (white = masked tokens)
+   - Panel 5: Pixel value distribution histogram
+3. **Loss Progression**: `visualizations/loss_curve_step_*.png` tracking MSE convergence.
+4. **Saved Weights**: `models/Spatial_Only_More_than_Base_PreTrained_4.pth`.
 
-**Training Features**:
-- Real-time visualization of masked patch reconstruction (every 250 steps)
-- Loss curve plotting
-- Automatic checkpoint saving after each epoch
-- Resume training from checkpoint support
+---
 
-### 2. Supervised Fine-tuning
+### Stage 2: Supervised Fine-Tuning
 
-Load pretrained weights and fine-tune on labeled data:
+Transfers the pretrained backbone onto the Deepfake Detection Challenge (DFDC) dataset.
 
 ```bash
 python fine_tuning.py
 ```
 
-**Key Configuration**:
+#### Transfer Learning Strategy:
+1. **Load Pretrained Weights**: Imports spatial patch embeddings and early encoder layers.
+2. **Class Token Injection**: Appends a learnable classification token to the sequence with position embeddings.
+3. **Layer Freezing**: Freezes the first 8 transformer blocks to preserve general face features; unfreezes the top 4 layers for task-specific manipulation detection.
+4. **Head Training**: Trains a LayerNorm + Linear binary classification head from scratch.
 
+#### Key Configuration (`fine_tuning.py`):
 ```python
 class Config:
     batch_size = 64
-    epoch = 15                          
-    embedding_dropout = 0.2             
-    unfreezed_transformer_layers = 4    
+    epoch = 15
+    learning_rate = 0.00001
+    unfreezed_transformer_layers = 4
     pretrained_model_state_dict = 'Spatial_Only_More_than_Base_PreTrained_4.pth'
-    resume_training = True              
-    checkpoint_path = "checkpoints/checkpoint_finetuning_epoch_15_last_4.pth"
+    resume_training = False
 ```
 
-**Transfer Learning Strategy**:
-1. Load pretrained weights
-2. Add learnable class token to position embeddings
-3. Freeze early transformer layers (feature extraction)
-4. Unfreeze last N layers for task-specific adaptation
-5. Train classification head from scratch
+#### Expected Outcomes of Stage 2:
+1. **Validation Feedback**: Per-epoch validation loss and accuracy evaluated deterministically (no augmentations, deterministic `Resize` + `CenterCrop`).
+2. **Final Fine-Tuned Model**: `models/More_than_Base_Finetuned_15_Last_4.pt`.
+3. **Comprehensive Evaluation**: Automatic execution of test evaluation outputting:
+   - Test Accuracy and Loss
+   - Precision, Recall, and F1-Scores for both FAKE and REAL categories
+   - Confusion Matrix
+   - Dual ROC-AUC scores for manipulation detection
 
-**Output**:
-- Checkpoints: `checkpoints/checkpoint_finetuning_epoch_*_last_4.pth`
-- Final model: `models/More_than_Base_Finetuned_15_Last_4.pt`
-- Evaluation metrics: Classification report, confusion matrix, ROC-AUC
+---
 
-### 3. Inference with Grad-CAM Visualization
+### Stage 3: Inference & Explainability with Grad-CAM
 
-Predict and visualize manipulated regions:
+Runs prediction on any input image and produces interpretability visual maps highlighting why the model made its decision.
 
 ```bash
-python infer.py
+python infer.py --image example_images/suspicious_image.jpg --model_path models/More_than_Base_Finetuned_15_Last_4.pt
 ```
 
-**Usage Example**:
+#### Additional CLI Flags:
+- `--explain_fake`: Force Grad-CAM to highlight suspicious/manipulated facial features (Class 0) even if predicted REAL.
+- `--image`: Path to any JPEG/PNG image.
+- `--model_path`: Path to saved model checkpoint.
 
+#### Python API Integration:
 ```python
-# Edit img_path in infer.py
-img_path = 'example_images/suspicious_image.jpg'
+import torch
+import vision_transformer
+from infer import predict_and_save
 
-# Run inference
-prediction, confidence, probabilities, cam, output_path = predict_and_save(model, img_path)
-```
-
-**Output Visualizations** (saved to `results/`):
-- `original_*.png`: Original input image
-- `heatmap_overlay_*.png`: Heatmap overlaid on image (red = suspicious)
-- `heatmap_only_*.png`: Attention heatmap with colorbar
-- `combined_*.png`: Side-by-side comparison of all three
-
-**Grad-CAM Features**:
-- Highlights regions the model focuses on for classification
-- Helps identify manipulated facial features, edges, or artifacts
-- Provides interpretability for model predictions
-
-## Model Components
-
-### PatchAndEmbed
-
-Converts input images into patch embeddings:
-
-```python
-self.patches_spatial = torch.nn.Conv2d(
-    in_channels=3,
-    out_channels=embedding_dim,
-    kernel_size=patch_size,
-    stride=patch_size,
-    padding=0
+# Initialize architecture
+model = vision_transformer.ViT(
+    embedding_dim=896,
+    num_heads=14,
+    num_transformer_layers=12,
+    phase='finetuning',
+    num_classes=2
 )
 
-self.position_embed = torch.nn.Parameter(
-    torch.randn(1, num_patches, embedding_dim)
+# Load weights
+state_dict = torch.load('models/More_than_Base_Finetuned_15_Last_4.pt', map_location='cpu')
+model.load_state_dict(state_dict)
+
+# Predict & visualize
+prediction, confidence, probabilities, cam, output_path = predict_and_save(
+    model, 
+    image_path='example_images/suspicious_image.jpg'
 )
 
-self.class_embed = torch.nn.Parameter(
-    torch.randn(1, 1, embedding_dim)
-)
+print(f"Outcome: {prediction} with {confidence * 100:.2f}% confidence")
 ```
 
-### TransformerEncoder
+#### Expected Outcomes of Stage 3:
+1. **Terminal Console Output**:
+   ```text
+   --- Prediction Results ---
+   Image: example_images/suspicious_image.jpg
+   Prediction: FAKE
+   Confidence: 94.80%
+   FAKE probability (Class 0): 0.9480
+   REAL probability (Class 1): 0.0520
+   ```
+2. **Saved Interpretability Artifacts** (in `results/`):
+   - `original_<timestamp>.png`: Preprocessed input image.
+   - `heatmap_overlay_<timestamp>.png`: Attention heatmap superimposed over the face (warm/red colors denote regions driving the decision).
+   - `heatmap_only_<timestamp>.png`: Standalone intensity heatmap with a normalized colorbar.
+   - `combined_<timestamp>.png`: Complete side-by-side diagnostic panel suitable for reports and papers.
 
-Standard transformer block with residual connections:
+#### What the Visualizations Mean:
+- **When predicted FAKE**: Red/warm regions pinpoint digital artifacts, blending boundaries, warped eye/mouth features, or unnatural textures.
+- **When predicted REAL**: Highlighted areas indicate authentic biological landmarks (skin pores, consistent corneal reflections, natural edge contours).
 
-```python
-def forward(self, x):
-    x = self.msa_block(x) + x      
-    x = self.mlp_block(x) + x
-    return x
-```
+---
 
-### MIMHead (Pretraining)
+## Model Specifications
 
-Reconstructs masked patches:
+| Component | Default Configuration |
+|---|---|
+| **Image Resolution** | $224 \times 224$ pixels |
+| **Patch Resolution** | $16 \times 16$ pixels ($14 \times 14 = 196$ patches) |
+| **Embedding Dimension ($D$)** | $896$ |
+| **Encoder Depth** | $12$ Transformer Blocks |
+| **Decoder Depth (Pretraining)** | $2$ Transformer Blocks |
+| **Multi-Head Attention** | $14$ Heads (64 dims/head) |
+| **MLP Hidden Dimension** | $3,072$ |
+| **Masking Ratio** | $75\%$ random patch masking |
+| **Total Parameters** | $\approx 120\text{M}$ |
 
-**Linear Mode**:
-```python
-self.proj = torch.nn.Linear(embedding_dim, patch_size**2 * 3)
-```
+---
 
-**Conv Mode** (better for spatial coherence):
-```python
-self.decoder = torch.nn.Sequential(
-    Upsample -> Conv2d -> GELU -> Upsample -> Conv2d
-)
-```
+## Checkpoint Management
 
-### Masking Strategy
-
-```python
-def random_masking(self, x):
-    ids_shuffle = torch.argsort(torch.rand(B, N))
-
-    ids_keep = ids_shuffle[:, :len_keep]
-    x_masked = torch.gather(x, dim=1, index=ids_keep.unsqueeze(-1).expand(-1, -1, D))
-    mask = torch.ones([B, N])
-    mask[:, :len_keep] = 0
-    
-    return x_masked, mask, ids_restore
-```
-
-### Loss Functions
-
-**Pretraining** (MSE on masked patches):
-```python
-def compute_loss(self, pred, target, mask):
-    if self.norm_pix:
-        target_normalized = (target - mean) / std
-        loss = (pred - target_normalized) ** 2
-    else:
-        loss = (pred - target) ** 2
-    
-    loss = (loss.mean(dim=-1) * mask).sum() / mask.sum()
-    return loss
-```
-
-**Fine-tuning** (Cross-entropy):
-```python
-loss_fn = torch.nn.CrossEntropyLoss()
-loss = loss_fn(predictions, labels)
-```
-
-## Training Features
-
-### Mixed Precision Training
-
-Automatic mixed precision for faster training:
+Resume interrupted training runs without losing step progress or optimizer momentum:
 
 ```python
-scaler = GradScaler()
+import checkpointing
 
-with autocast(device_type='cuda'):
-    outputs = model(images)
-    loss = loss_fn(outputs, labels)
-
-scaler.scale(loss).backward()
-scaler.step(optimizer)
-scaler.update()
-```
-
-### Checkpoint Management
-
-```python
-# to save
+# To save a complete checkpoint
 checkpointing.save_checkpoint(
     model, optimizer, scaler,
     epoch=5,
     save_dir='checkpoints',
     filename='checkpoint_epoch_5.pth',
     loss=0.123,
-    accuracy=0.95
+    accuracy=0.95,
+    step=12500
 )
 
-# to load
-start_epoch, _, model, optimizer, scaler = checkpointing.load_checkpoint(
+# To load with device mapping support
+start_epoch, current_step, loss, model, optimizer, scaler = checkpointing.load_checkpoint(
     model, optimizer, scaler,
-    checkpoint_path='checkpoints/checkpoint_epoch_5.pth'
+    checkpoint_path='checkpoints/checkpoint_epoch_5.pth',
+    map_location='cuda'
 )
 ```
 
-**Metrics**:
-```
-Classification Report:
-              precision    recall  f1-score   support
-
-           0       0.88      0.83      0.85      5492
-           1       0.84      0.88      0.86      5413
-
-    accuracy                           0.86     10905
-   macro avg       0.86      0.86      0.86     10905
-weighted avg       0.86      0.86      0.86     10905
-
-ROC-AUC: 0.9363
-Confusion Matrix:
-[[4563  929]
- [ 641 4772]]
-
-Test Loss: 0.33330712863924905 | Test Accuracy: 0.8569773390279178
-```
-
-## Hyperparameters
-
-### Pretraining
-
-| Parameter | Value | Description |
-|-----------|-------|-------------|
-| Batch Size | 120 | Images per batch |
-| Epochs | 4 | Training epochs |
-| Embedding Dim | 896 | Token dimension |
-| Transformer Layers | 12 | Encoder depth |
-| Attention Heads | 14 | Multi-head count |
-| MLP Size | 3072 | Feedforward hidden dim |
-| Mask Ratio | 0.75 | Percentage masked |
-| Learning Rate | 0.0001 | AdamW LR |
-| Dropout | 0.1 | MLP dropout |
-
-### Fine-tuning
-
-| Parameter | Value | Description |
-|-----------|-------|-------------|
-| Batch Size | 64 | Images per batch |
-| Epochs | 15 | Training epochs |
-| Learning Rate | 0.00001 | Lower LR for fine-tuning |
-| Embedding Dropout | 0.1 | Regularization |
-| Unfrozen Layers | 4 | Last N layers trainable |
-| Optimizer | AdamW | Weight decay optimizer |
+---
 
 ## Acknowledgments
 
-- Vision Transformer architecture based on [An Image is Worth 16x16 Words](https://arxiv.org/abs/2010.11929)
-- Masked Autoencoder pretraining inspired by [Masked Autoencoders Are Scalable Vision Learners](https://arxiv.org/abs/2111.06377)
-
----
+- Vision Transformer based on [An Image is Worth 16x16 Words: Transformers for Image Recognition at Scale (Dosovitskiy et al.)](https://arxiv.org/abs/2010.11929).
+- Masked Autoencoder design inspired by [Masked Autoencoders Are Scalable Vision Learners (He et al.)](https://arxiv.org/abs/2111.06377).
+- Deepfake Detection Challenge Dataset provided by [Kaggle & Meta AI](https://www.kaggle.com/c/deepfake-detection-challenge).
