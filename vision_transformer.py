@@ -1,3 +1,4 @@
+from __future__ import annotations
 from typing import List, Optional, Tuple
 import torch
 
@@ -10,7 +11,6 @@ class PatchAndEmbed(torch.nn.Module):
         in_channels: int = 3,
         patch_size: int = 16,
         embedding_dim: int = 768,
-        batch_size: Optional[int] = None,
         img_size: int = 224,
         phase: str = "pretraining",
     ):
@@ -209,7 +209,6 @@ class ViT(torch.nn.Module):
 
     def __init__(
         self,
-        batch_size: Optional[int] = None,
         img_size: int = 224,
         in_channels: int = 3,
         patch_size: int = 16,
@@ -261,7 +260,6 @@ class ViT(torch.nn.Module):
             in_channels=in_channels,
             patch_size=patch_size,
             embedding_dim=embedding_dim,
-            batch_size=batch_size,
             img_size=img_size,
             phase=phase,
         )

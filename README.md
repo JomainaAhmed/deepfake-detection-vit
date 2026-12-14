@@ -2,8 +2,8 @@
 
 A PyTorch implementation of a Vision Transformer (ViT) for high-accuracy deepfake image detection. The framework utilizes a two-stage paradigm: **Masked Image Modeling (MIM) self-supervised pretraining** followed by **supervised transfer learning** with **Grad-CAM interpretability visualization**.
 
-[![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/downloads/)
-[![PyTorch](https://img.shields.io/badge/PyTorch-2.0+-ee4c2c.svg)](https://pytorch.org/)
+[![Python](https://img.shields.io/badge/Python-3.10+-blue.svg)](https://www.python.org/downloads/)
+[![PyTorch](https://img.shields.io/badge/PyTorch-2.3+-ee4c2c.svg)](https://pytorch.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 ---
@@ -27,14 +27,16 @@ flowchart LR
 
 ## Key Outcomes & Benchmark Performance
 
-The trained model achieves state-of-the-art transfer capability on the **Deepfake Detection Challenge (DFDC)** benchmark:
+Results on a balanced, frame-level **Deepfake Detection Challenge (DFDC)** face-image split (prior baseline run; re-run `fine_tuning.py` after updating data/weights and record the run metadata below):
+
+> **Run Metadata (update after re-running on current code):** `Commit: <git-sha>` | `Seed: 42` | `GPU: <gpu-model>` | `Training Time: <duration>`
 
 | Metric | Result | Description |
 |---|---|---|
-| **Test Accuracy** | **85.70%** | Overall classification accuracy on 11,000+ DFDC test images |
-| **ROC-AUC (Fake Detection)** | **0.9363** | Area under the ROC curve measuring discrimination capability |
+| **Test Accuracy** | **85.70%** | Overall classification accuracy on 10,905 DFDC test images |
+| **ROC-AUC** | **0.9363** | Area under the ROC curve measuring discrimination capability |
 | **Weighted F1-Score** | **0.86** | Harmonic mean of precision and recall across both classes |
-| **Average Test Loss** | **0.3333** | Binary cross-entropy loss on the unseen test split |
+| **Average Test Loss** | **0.3333** | Cross-entropy loss on the unseen test split |
 
 ### Detailed Test Classification Report
 
@@ -73,7 +75,7 @@ python -c "import os; [os.makedirs(d, exist_ok=True) for d in ['data', 'models',
 
 ### 3. Run Inference
 
-Place or supply a trained model checkpoint in `models/` and run inference on an image or directory:
+Download the fine-tuned weights from [GitHub Releases](https://github.com/JomainaAhmed/deepfake-detection-vit/releases) into `models/` (or train locally), place a face-cropped sample image in `example_images/`, and run inference on an image or directory:
 ```bash
 python infer.py --image example_images/real.jpg --model_path models/More_than_Base_Finetuned_15_Last_4.pt
 ```
@@ -83,7 +85,9 @@ python infer.py --image example_images/real.jpg --model_path models/More_than_Ba
 ## Project Structure
 
 ```
-Vision-Transformer-for-DeepFake-Detection/
+deepfake-detection-vit/
+├── .github/workflows/ci.yml  # GitHub Actions CI (Python 3.10 & 3.12 pytest)
+├── assets/                   # README figures (loss curves, sample Grad-CAM outputs)
 ├── checkpoints/              # Saved model checkpoints (*.pth)
 ├── data/
 │   ├── pretraining/          # CelebA dataset split for pretraining
@@ -95,6 +99,7 @@ Vision-Transformer-for-DeepFake-Detection/
 ├── models/                   # Final saved model weights (*.pth, *.pt)
 ├── results/                  # Generated Grad-CAM output heatmaps
 ├── visualizations/           # Pretraining reconstruction visual outputs
+├── check_split_leakage.py    # Video-ID overlap verification across Train/Val/Test
 ├── checkpointing.py          # Safe checkpoint & model-bundle management (weights_only=True)
 ├── dataloaders.py            # Shared augmentation/eval transforms and PyTorch DataLoaders
 ├── fine_tuning.py            # Supervised fine-tuning CLI with best-checkpoint selection & eval
@@ -187,7 +192,7 @@ class Config:
    - Test Accuracy and Loss
    - Precision, Recall, and F1-Scores for each class
    - Confusion Matrix
-   - Per-class ROC-AUC scores
+   - ROC-AUC score
 
 ---
 
@@ -238,10 +243,10 @@ print(f"Outcome: {prediction} with {confidence * 100:.2f}% confidence")
 ```
 
 #### Expected Outcomes of Stage 3:
-1. **Terminal Console Output**:
+1. **Terminal Console Output (illustrative example)**:
    ```text
    --- Prediction Results ---
-   Image: example_images/real.jpg
+   Image: example_images/sample_fake.jpg
    Prediction: FAKE
    Confidence: 94.80%
    FAKE probability (Class 0): 0.9480
@@ -254,8 +259,7 @@ print(f"Outcome: {prediction} with {confidence * 100:.2f}% confidence")
    - `combined_<name>_<timestamp>.png`: Complete side-by-side diagnostic panel suitable for reports and papers.
 
 #### What the Visualizations Mean:
-- **When predicted FAKE**: Red/warm regions pinpoint digital artifacts, blending boundaries, warped eye/mouth features, or unnatural textures.
-- **When predicted REAL**: Highlighted areas indicate authentic biological landmarks (skin pores, consistent corneal reflections, natural edge contours).
+Heatmaps show which patches most influenced the prediction. They are a debugging aid, not proof of specific artifacts.
 
 ---
 
@@ -271,7 +275,29 @@ print(f"Outcome: {prediction} with {confidence * 100:.2f}% confidence")
 | **Multi-Head Attention** | $14$ Heads (64 dims/head) |
 | **MLP Hidden Dimension** | $3,072$ |
 | **Masking Ratio** | $75\%$ random patch masking |
+| **CLS Token Position** | Appended at the end of the sequence (`index -1` / `N - 1`, unlike standard ViT which prepends at `index 0`) |
 | **Total Parameters** | $\approx 120\text{M}$ |
+
+---
+
+## Dataset Preparation
+
+1. **Pretraining (`data/pretraining/`)**: Unlabeled face images (CelebA training split or folder of face crops).
+2. **Fine-Tuning (`data/finetuning/{Train,Validation,Test}/{FAKE,REAL}/`)**: Face-cropped frames extracted from DFDC videos and organized by class subfolder.
+3. **Split Integrity Check**: To verify there is no video-ID overlap across `Train`, `Validation`, and `Test` (assuming `<videoid>_<frame>.<ext>` filenames), run:
+   ```bash
+   python check_split_leakage.py --data_dir data/finetuning
+   ```
+   If any IDs overlap across splits, re-split strictly by video ID before training.
+
+---
+
+## Limitations
+
+- **Frame-level evaluation**: Predictions operate on individual face crops without temporal video aggregation.
+- **Single-dataset scope**: Fine-tuned and evaluated on DFDC only; no cross-dataset generalization benchmark (e.g., Celeb-DF or FaceForensics++) has been run.
+- **Face-cropped input assumed**: `infer.py` applies `Resize` + `CenterCrop` directly without running a face detector first, so uncropped full-scene images may degrade accuracy.
+- **Not for forensic or legal use**: Intended for research and educational experimentation only; predictions and Grad-CAM heatmaps are not forensic proof.
 
 ---
 

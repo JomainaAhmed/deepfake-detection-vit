@@ -107,8 +107,14 @@ def _load_pretrained_weights(model: vision_transformer.ViT, pretrained_path: str
             torch.nn.init.trunc_normal_(class_pos, std=0.02)
             filtered_state_dict[pos_key] = torch.cat((pretrained_pos, class_pos), dim=1)
 
-    model.load_state_dict(filtered_state_dict, strict=False)
-    print("Pretrained weights successfully loaded.")
+    result = model.load_state_dict(filtered_state_dict, strict=False)
+    enc_missing = [k for k in result.missing_keys if k.startswith("transformer_encoder")]
+    if enc_missing:
+        raise RuntimeError(f"Encoder weights failed to load: {enc_missing[:5]} ...")
+    print(
+        f"Loaded {len(filtered_state_dict)} tensors; "
+        f"missing (expected: head/class token): {len(result.missing_keys)}"
+    )
 
 
 def _freeze_early_blocks(model: vision_transformer.ViT, unfreezed_layers: int) -> None:
@@ -118,6 +124,15 @@ def _freeze_early_blocks(model: vision_transformer.ViT, unfreezed_layers: int) -
         requires_grad = i >= freeze_until
         for param in block.parameters():
             param.requires_grad = requires_grad
+
+
+def _set_training_mode(model: vision_transformer.ViT, unfreezed_layers: int) -> None:
+    """Put the model in train mode while keeping frozen encoder blocks in eval mode."""
+    model.train()
+    num_layers = len(model.transformer_encoder)
+    freeze_until = max(0, num_layers - unfreezed_layers)
+    for i in range(freeze_until):
+        model.transformer_encoder[i].eval()
 
 
 def _build_class_weights(dataset, device: str) -> Optional[torch.Tensor]:
@@ -190,12 +205,16 @@ def comprehensive_evaluation(
     )
 
     if len(target_names) == 2:
+        fake_idx = next(
+            (idx for idx, name in enumerate(target_names) if name.upper() == "FAKE"),
+            0,
+        )
         try:
-            for idx, name in enumerate(target_names):
-                binary_labels = [1 if y == idx else 0 for y in all_labels]
-                class_probs = [p[idx] for p in all_probs]
-                auc = roc_auc_score(binary_labels, class_probs)
-                print(f"ROC-AUC ({name} Detection): {auc:.4f}")
+            auc = roc_auc_score(
+                [int(y == fake_idx) for y in all_labels],
+                [p[fake_idx] for p in all_probs],
+            )
+            print(f"ROC-AUC: {auc:.4f}")
         except ValueError as e:
             print(f"Warning: Could not compute ROC-AUC (single class present in test set): {e}")
 
@@ -291,7 +310,10 @@ def main():
         if os.path.exists(pretrained_path):
             _load_pretrained_weights(model, pretrained_path, config.device)
         else:
-            print(f"Pretrained weights not found at '{pretrained_path}'. Initializing from scratch.")
+            raise FileNotFoundError(
+                f"Pretrained weights not found at '{pretrained_path}'. "
+                "Run pre_training.py first or pass --pretrained_path."
+            )
         print("Starting fine-tuning from epoch 1")
 
     best_model_path = (
@@ -304,7 +326,7 @@ def main():
         train_correct = 0
         train_total = 0
 
-        model.train()
+        _set_training_mode(model, config.unfreezed_transformer_layers)
         for train_img, train_labels in tqdm(train_data, desc=f"Epoch {epoch + 1}/{config.epoch} [Train]"):
             train_img = train_img.to(config.device, non_blocking=(config.device == "cuda"))
             train_labels = train_labels.to(config.device, non_blocking=(config.device == "cuda"))
