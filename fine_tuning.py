@@ -4,6 +4,7 @@ import time
 from typing import Dict, Optional
 import torch
 from torch.amp import autocast, GradScaler
+import torchvision
 from tqdm import tqdm
 from sklearn.metrics import classification_report, confusion_matrix, roc_auc_score
 
@@ -41,6 +42,7 @@ class Config:
         self.norm_pix = False
 
         self.unfreezed_transformer_layers = 4
+        self.init_mode = "mim"
         self.learning_rate = 1e-5
         self.weight_decay = 0.05
         self.warmup_ratio = 0.1
@@ -60,7 +62,14 @@ def parse_args(config: Config) -> Config:
     parser.add_argument("--batch_size", type=int, default=config.batch_size)
     parser.add_argument("--lr", type=float, default=config.learning_rate)
     parser.add_argument("--weight_decay", type=float, default=config.weight_decay)
-    parser.add_argument("--unfreeze_layers", type=int, default=config.unfreezed_transformer_layers)
+    parser.add_argument(
+        "--init_mode",
+        type=str,
+        choices=["mim", "scratch", "imagenet"],
+        default=config.init_mode,
+        help="Weight initialization strategy for ablation studies",
+    )
+    parser.add_argument("--unfreeze_layers", type=int, default=None)
     parser.add_argument("--pretrained_path", type=str, default=config.pretrained_model_state_dict)
     parser.add_argument("--weighted_loss", action="store_true", default=config.weighted_loss)
     parser.add_argument("--num_workers", type=int, default=config.num_workers)
@@ -74,7 +83,11 @@ def parse_args(config: Config) -> Config:
     config.batch_size = args.batch_size
     config.learning_rate = args.lr
     config.weight_decay = args.weight_decay
-    config.unfreezed_transformer_layers = args.unfreeze_layers
+    config.init_mode = args.init_mode
+    if args.unfreeze_layers is not None:
+        config.unfreezed_transformer_layers = args.unfreeze_layers
+    elif args.init_mode == "scratch":
+        config.unfreezed_transformer_layers = config.num_transformer_layers
     config.pretrained_model_state_dict = args.pretrained_path
     config.weighted_loss = args.weighted_loss
     config.num_workers = args.num_workers
@@ -117,22 +130,72 @@ def _load_pretrained_weights(model: vision_transformer.ViT, pretrained_path: str
     )
 
 
-def _freeze_early_blocks(model: vision_transformer.ViT, unfreezed_layers: int) -> None:
-    num_layers = len(model.transformer_encoder)
+def _get_encoder_blocks(model: torch.nn.Module):
+    if hasattr(model, "transformer_encoder"):
+        return model.transformer_encoder
+    if hasattr(model, "encoder") and hasattr(model.encoder, "layers"):
+        return model.encoder.layers
+    raise AttributeError("Model does not expose recognizable transformer encoder blocks.")
+
+
+def _freeze_early_blocks(model: torch.nn.Module, unfreezed_layers: int) -> None:
+    blocks = _get_encoder_blocks(model)
+    num_layers = len(blocks)
     freeze_until = max(0, num_layers - unfreezed_layers)
-    for i, block in enumerate(model.transformer_encoder):
+    for i, block in enumerate(blocks):
         requires_grad = i >= freeze_until
         for param in block.parameters():
             param.requires_grad = requires_grad
 
 
-def _set_training_mode(model: vision_transformer.ViT, unfreezed_layers: int) -> None:
+def _set_training_mode(model: torch.nn.Module, unfreezed_layers: int) -> None:
     """Put the model in train mode while keeping frozen encoder blocks in eval mode."""
     model.train()
-    num_layers = len(model.transformer_encoder)
+    blocks = _get_encoder_blocks(model)
+    num_layers = len(blocks)
     freeze_until = max(0, num_layers - unfreezed_layers)
     for i in range(freeze_until):
-        model.transformer_encoder[i].eval()
+        blocks[i].eval()
+
+
+def build_finetuning_model(config: Config, num_classes: int):
+    """Build custom ViT (MIM/scratch) or torchvision ImageNet-pretrained ViT-B/16 baseline."""
+    if config.init_mode == "imagenet":
+        if config.img_size != 224 or config.patch_size != 16:
+            raise ValueError("ImageNet ViT-B/16 baseline requires img_size=224 and patch_size=16.")
+        model = torchvision.models.vit_b_16(
+            weights=torchvision.models.ViT_B_16_Weights.IMAGENET1K_V1
+        )
+        model.heads.head = torch.nn.Linear(model.hidden_dim, num_classes)
+        model_config = {
+            "arch": "torchvision_vit_b_16",
+            "img_size": 224,
+            "patch_size": 16,
+            "num_classes": num_classes,
+            "init_mode": "imagenet",
+        }
+        return model, model_config
+
+    model = vision_transformer.ViT(
+        img_size=config.img_size,
+        in_channels=config.in_channels,
+        patch_size=config.patch_size,
+        num_transformer_layers=config.num_transformer_layers,
+        embedding_dim=config.embedding_dim,
+        mlp_size=config.mlp_size,
+        num_heads=config.num_heads,
+        attn_dropout=config.attn_dropout,
+        mlp_dropout=config.mlp_dropout,
+        embedding_dropout=config.embedding_dropout,
+        phase=config.phase,
+        projection_head_mode=config.projection_head_mode,
+        mask_ratio=config.mask_ratio,
+        num_classes=num_classes,
+        norm_pix=config.norm_pix,
+    )
+    model_config = model.get_config()
+    model_config["init_mode"] = config.init_mode
+    return model, model_config
 
 
 def _build_class_weights(dataset, device: str) -> Optional[torch.Tensor]:
@@ -248,23 +311,8 @@ def main():
     class_to_idx = getattr(train_data.dataset, "class_to_idx", {"FAKE": 0, "REAL": 1})
     num_classes = len(class_to_idx)
 
-    model = vision_transformer.ViT(
-        img_size=config.img_size,
-        in_channels=config.in_channels,
-        patch_size=config.patch_size,
-        num_transformer_layers=config.num_transformer_layers,
-        embedding_dim=config.embedding_dim,
-        mlp_size=config.mlp_size,
-        num_heads=config.num_heads,
-        attn_dropout=config.attn_dropout,
-        mlp_dropout=config.mlp_dropout,
-        embedding_dropout=config.embedding_dropout,
-        phase=config.phase,
-        projection_head_mode=config.projection_head_mode,
-        mask_ratio=config.mask_ratio,
-        num_classes=num_classes,
-        norm_pix=config.norm_pix,
-    ).to(config.device)
+    model, model_config = build_finetuning_model(config, num_classes)
+    model = model.to(config.device)
 
     _freeze_early_blocks(model, config.unfreezed_transformer_layers)
 
@@ -301,7 +349,7 @@ def main():
         if metadata.get("best_metric") is not None:
             best_val_loss = float(metadata["best_metric"])
         print(f"Resuming from epoch {start_epoch + 1}")
-    else:
+    elif config.init_mode == "mim":
         pretrained_path = (
             config.pretrained_model_state_dict
             if os.path.exists(config.pretrained_model_state_dict)
@@ -314,10 +362,15 @@ def main():
                 f"Pretrained weights not found at '{pretrained_path}'. "
                 "Run pre_training.py first or pass --pretrained_path."
             )
-        print("Starting fine-tuning from epoch 1")
+        print("Starting MIM fine-tuning from epoch 1")
+    elif config.init_mode == "scratch":
+        print("Starting training from scratch (ablation mode) from epoch 1")
+    else:
+        print("Starting ImageNet-pretrained ViT-B/16 fine-tuning (ablation mode) from epoch 1")
 
+    mode_suffix = "" if config.init_mode == "mim" else f"_{config.init_mode}"
     best_model_path = (
-        f"models/More_than_Base_Finetuned_{config.epoch}_Last_{config.unfreezed_transformer_layers}_best.pt"
+        f"models/More_than_Base_Finetuned{mode_suffix}_{config.epoch}_Last_{config.unfreezed_transformer_layers}_best.pt"
     )
 
     for epoch in range(start_epoch, config.epoch):
@@ -385,7 +438,9 @@ def main():
 
         if val_loss < best_val_loss:
             best_val_loss = val_loss
-            checkpointing.save_model_bundle(best_model_path, model, class_to_idx=class_to_idx)
+            checkpointing.save_model_bundle(
+                best_model_path, model, model_config=model_config, class_to_idx=class_to_idx
+            )
             print(f"New best validation loss ({best_val_loss:.4f}) saved to {best_model_path}")
 
         checkpointing.save_checkpoint(
@@ -394,19 +449,22 @@ def main():
             scaler,
             epoch + 1,
             "checkpoints",
-            f"checkpoint_finetuning_epoch_{epoch + 1}_last_{config.unfreezed_transformer_layers}.pth",
+            f"checkpoint_finetuning{mode_suffix}_epoch_{epoch + 1}_last_{config.unfreezed_transformer_layers}.pth",
             loss=val_loss,
             accuracy=val_acc,
             step=current_step,
             scheduler=scheduler,
             best_metric=best_val_loss,
+            model_config=model_config,
             class_to_idx=class_to_idx,
         )
 
     final_model_path = (
-        f"models/More_than_Base_Finetuned_{config.epoch}_Last_{config.unfreezed_transformer_layers}.pt"
+        f"models/More_than_Base_Finetuned{mode_suffix}_{config.epoch}_Last_{config.unfreezed_transformer_layers}.pt"
     )
-    checkpointing.save_model_bundle(final_model_path, model, class_to_idx=class_to_idx)
+    checkpointing.save_model_bundle(
+        final_model_path, model, model_config=model_config, class_to_idx=class_to_idx
+    )
     print(f"Saved final fine-tuned model to {final_model_path}")
 
     if os.path.exists(best_model_path):
@@ -414,7 +472,10 @@ def main():
         best_state_dict, _, _ = checkpointing.load_model_bundle(
             best_model_path, map_location=config.device
         )
-        model.load_state_dict_compat(best_state_dict)
+        if hasattr(model, "load_state_dict_compat"):
+            model.load_state_dict_compat(best_state_dict)
+        else:
+            model.load_state_dict(best_state_dict)
 
     comprehensive_evaluation(model, test_data, loss_fn, config.device, class_to_idx=class_to_idx)
 

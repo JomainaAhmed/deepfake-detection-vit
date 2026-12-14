@@ -4,6 +4,7 @@ import pytest
 import torch
 
 import checkpointing
+import evaluate
 import fine_tuning
 import vision_transformer
 
@@ -93,3 +94,28 @@ def test_finetuning_main_raises_when_pretrained_missing(tmp_path, monkeypatch):
     )
     with pytest.raises(FileNotFoundError, match="Pretrained weights not found"):
         fine_tuning.main()
+
+
+def test_parse_args_scratch_unfreezes_all_layers(monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["fine_tuning.py", "--init_mode", "scratch"])
+    cfg = fine_tuning.parse_args(fine_tuning.Config())
+    assert cfg.init_mode == "scratch"
+    assert cfg.unfreezed_transformer_layers == cfg.num_transformer_layers
+
+
+def test_evaluate_builds_custom_vit_from_saved_config():
+    model = evaluate._build_eval_model(
+        {
+            "img_size": 32,
+            "patch_size": 8,
+            "num_transformer_layers": 2,
+            "embedding_dim": 32,
+            "mlp_size": 64,
+            "num_heads": 4,
+            "num_classes": 2,
+        },
+        num_classes=2,
+        args=type("Args", (), {"img_size": 224, "patch_size": 16, "embedding_dim": 896, "mlp_size": 3072, "num_heads": 14, "num_layers": 12})(),
+    )
+    assert isinstance(model, vision_transformer.ViT)
+    assert model(torch.randn(1, 3, 32, 32)).shape == (1, 2)

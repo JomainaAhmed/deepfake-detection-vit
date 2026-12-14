@@ -256,7 +256,7 @@ def _collect_image_paths(target: str) -> List[str]:
 
 def main():
     parser = argparse.ArgumentParser(description="Inference and Explainability for DeepFake Detection ViT")
-    parser.add_argument("--image", type=str, default="example_images/real.jpg", help="Image file or directory")
+    parser.add_argument("--image", type=str, default="example_images/sample_fake.jpg", help="Image file or directory")
     parser.add_argument(
         "--model_path",
         type=str,

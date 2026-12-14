@@ -2,6 +2,7 @@
 
 A PyTorch implementation of a Vision Transformer (ViT) for high-accuracy deepfake image detection. The framework utilizes a two-stage paradigm: **Masked Image Modeling (MIM) self-supervised pretraining** followed by **supervised transfer learning** with **Grad-CAM interpretability visualization**.
 
+[![CI](https://github.com/JomainaAhmed/deepfake-detection-vit/actions/workflows/ci.yml/badge.svg)](https://github.com/JomainaAhmed/deepfake-detection-vit/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/Python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![PyTorch](https://img.shields.io/badge/PyTorch-2.3+-ee4c2c.svg)](https://pytorch.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
@@ -75,9 +76,9 @@ python -c "import os; [os.makedirs(d, exist_ok=True) for d in ['data', 'models',
 
 ### 3. Run Inference
 
-Download the fine-tuned weights from [GitHub Releases](https://github.com/JomainaAhmed/deepfake-detection-vit/releases) into `models/` (or train locally), place a face-cropped sample image in `example_images/`, and run inference on an image or directory:
+Download the fine-tuned weights from [GitHub Releases](https://github.com/JomainaAhmed/deepfake-detection-vit/releases) into `models/` (or train locally), place a face-cropped sample image in `example_images/sample_fake.jpg`, and run inference on an image or directory:
 ```bash
-python infer.py --image example_images/real.jpg --model_path models/More_than_Base_Finetuned_15_Last_4.pt
+python infer.py --image example_images/sample_fake.jpg --model_path models/More_than_Base_Finetuned_15_Last_4.pt
 ```
 
 ---
@@ -99,10 +100,11 @@ deepfake-detection-vit/
 ├── models/                   # Final saved model weights (*.pth, *.pt)
 ├── results/                  # Generated Grad-CAM output heatmaps
 ├── visualizations/           # Pretraining reconstruction visual outputs
-├── check_split_leakage.py    # Video-ID overlap verification across Train/Val/Test
+├── check_split_leakage.py    # Video-ID & DFDC original-source overlap check across splits
 ├── checkpointing.py          # Safe checkpoint & model-bundle management (weights_only=True)
 ├── dataloaders.py            # Shared augmentation/eval transforms and PyTorch DataLoaders
-├── fine_tuning.py            # Supervised fine-tuning CLI with best-checkpoint selection & eval
+├── evaluate.py               # Cross-dataset / standalone split evaluation CLI
+├── fine_tuning.py            # Supervised fine-tuning CLI with ablations & best-ckpt eval
 ├── grad_cam.py               # ViT Grad-CAM and gradient-weighted Attention Rollout
 ├── infer.py                  # Single-image and batch inference + explainability CLI
 ├── pre_training.py           # Self-supervised Masked Image Modeling training CLI
@@ -166,12 +168,12 @@ Transfers the pretrained backbone onto the Deepfake Detection Challenge (DFDC) d
 python fine_tuning.py --epochs 15 --batch_size 64 --lr 1e-5 --unfreeze_layers 4
 ```
 
-Optional CLI flags include `--data_dir`, `--weight_decay`, `--pretrained_path`, `--weighted_loss`, `--resume`, `--checkpoint_path`, `--seed`, and `--num_workers`.
+Optional CLI flags include `--data_dir`, `--init_mode {mim,scratch,imagenet}`, `--weight_decay`, `--pretrained_path`, `--weighted_loss`, `--resume`, `--checkpoint_path`, `--seed`, and `--num_workers`.
 
 #### Transfer Learning Strategy:
 1. **Load Pretrained Weights**: Imports spatial patch embeddings and early encoder layers.
 2. **Class Token Injection**: Appends a learnable classification token to the sequence with position embeddings.
-3. **Layer Freezing**: Freezes the first 8 transformer blocks before optimizer initialization; unfreezes the top 4 layers for task-specific manipulation detection.
+3. **Layer Freezing**: Freezes only the first 8 transformer encoder blocks (kept in `eval()` mode during training so dropout does not fire in frozen layers); `patch_and_embed` (patch projection, `position_embed`, and `class_embed`) and the top 4 encoder blocks remain trainable.
 4. **Head Training**: Trains a LayerNorm + Linear binary classification head with warmup + cosine LR scheduling and best-validation checkpoint tracking.
 
 #### Key Configuration (`fine_tuning.py`):
@@ -201,7 +203,7 @@ class Config:
 Runs prediction on a single image or a directory of images and produces interpretability visual maps highlighting why the model made its decision.
 
 ```bash
-python infer.py --image example_images/real.jpg --model_path models/More_than_Base_Finetuned_15_Last_4.pt
+python infer.py --image example_images/sample_fake.jpg --model_path models/More_than_Base_Finetuned_15_Last_4.pt
 ```
 
 #### Additional CLI Flags:
@@ -236,7 +238,7 @@ model.load_state_dict_compat(state_dict)
 
 prediction, confidence, probabilities, cam, output_path = predict_and_save(
     model,
-    image_path='example_images/real.jpg'
+    image_path='example_images/sample_fake.jpg'
 )
 
 print(f"Outcome: {prediction} with {confidence * 100:.2f}% confidence")
@@ -284,11 +286,26 @@ Heatmaps show which patches most influenced the prediction. They are a debugging
 
 1. **Pretraining (`data/pretraining/`)**: Unlabeled face images (CelebA training split or folder of face crops).
 2. **Fine-Tuning (`data/finetuning/{Train,Validation,Test}/{FAKE,REAL}/`)**: Face-cropped frames extracted from DFDC videos and organized by class subfolder.
-3. **Split Integrity Check**: To verify there is no video-ID overlap across `Train`, `Validation`, and `Test` (assuming `<videoid>_<frame>.<ext>` filenames), run:
+3. **Split Integrity Check**: To verify there is no source-video overlap across `Train`, `Validation`, and `Test` (assuming `<videoid>_<frame>.<ext>` filenames and grouping fake videos with their DFDC `metadata.json` `original` source video), run:
    ```bash
-   python check_split_leakage.py --data_dir data/finetuning
+   python check_split_leakage.py --data_dir data/finetuning --metadata_json path/to/metadata.json
    ```
-   If any IDs overlap across splits, re-split strictly by video ID before training.
+   If any IDs overlap across splits, re-split strictly by original source video before training.
+
+---
+
+## Experiments (Ablation & Cross-Dataset Evaluation)
+
+- **Initialization Ablations** (MIM-pretrained vs. from-scratch vs. ImageNet-pretrained ViT-B/16):
+  ```bash
+  python fine_tuning.py --init_mode mim --pretrained_path models/Spatial_Only_More_than_Base_PreTrained_4.pth
+  python fine_tuning.py --init_mode scratch
+  python fine_tuning.py --init_mode imagenet --unfreeze_layers 4
+  ```
+- **Cross-Dataset Evaluation** (e.g., Celeb-DF or FaceForensics++ organized as `FAKE/` and `REAL/`):
+  ```bash
+  python evaluate.py --model_path models/More_than_Base_Finetuned_15_Last_4_best.pt --data_dir data/celeb_df
+  ```
 
 ---
 
