@@ -59,7 +59,7 @@ Confusion Matrix:
 ### 1. Environment Setup
 
 ```bash
-git clone https://github.com/your-username/deepfake-detection-vit.git
+git clone https://github.com/JomainaAhmed/deepfake-detection-vit.git
 cd deepfake-detection-vit
 pip install -r requirements.txt
 ```
@@ -241,17 +241,17 @@ print(f"Outcome: {prediction} with {confidence * 100:.2f}% confidence")
 1. **Terminal Console Output**:
    ```text
    --- Prediction Results ---
-   Image: example_images/suspicious_image.jpg
+   Image: example_images/real.jpg
    Prediction: FAKE
    Confidence: 94.80%
    FAKE probability (Class 0): 0.9480
    REAL probability (Class 1): 0.0520
    ```
 2. **Saved Interpretability Artifacts** (in `results/`):
-   - `original_<timestamp>.png`: Preprocessed input image.
-   - `heatmap_overlay_<timestamp>.png`: Attention heatmap superimposed over the face (warm/red colors denote regions driving the decision).
-   - `heatmap_only_<timestamp>.png`: Standalone intensity heatmap with a normalized colorbar.
-   - `combined_<timestamp>.png`: Complete side-by-side diagnostic panel suitable for reports and papers.
+   - `original_<name>_<timestamp>.png`: Preprocessed input image.
+   - `heatmap_overlay_<name>_<timestamp>.png`: Attention heatmap superimposed over the face (warm/red colors denote regions driving the decision).
+   - `heatmap_only_<name>_<timestamp>.png`: Standalone intensity heatmap with a normalized colorbar.
+   - `combined_<name>_<timestamp>.png`: Complete side-by-side diagnostic panel suitable for reports and papers.
 
 #### What the Visualizations Mean:
 - **When predicted FAKE**: Red/warm regions pinpoint digital artifacts, blending boundaries, warped eye/mouth features, or unnatural textures.
