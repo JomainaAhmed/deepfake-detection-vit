@@ -71,11 +71,11 @@ Ensure the required project directories exist:
 python -c "import os; [os.makedirs(d, exist_ok=True) for d in ['data', 'models', 'checkpoints', 'results', 'visualizations', 'example_images']]"
 ```
 
-### 3. Run Pre-Trained Inference
+### 3. Run Inference
 
-To analyze an image and generate a Grad-CAM explanation:
+Place or supply a trained model checkpoint in `models/` and run inference on an image or directory:
 ```bash
-python infer.py --image example_images/suspicious_image.jpg --model_path models/More_than_Base_Finetuned_15_Last_4.pt
+python infer.py --image example_images/real.jpg --model_path models/More_than_Base_Finetuned_15_Last_4.pt
 ```
 
 ---
@@ -95,15 +95,19 @@ Vision-Transformer-for-DeepFake-Detection/
 ├── models/                   # Final saved model weights (*.pth, *.pt)
 ├── results/                  # Generated Grad-CAM output heatmaps
 ├── visualizations/           # Pretraining reconstruction visual outputs
-├── checkpointing.py          # State-safe checkpoint management (models, optimizer, scaler, RNG)
-├── dataloaders.py            # Augmentation pipelines and PyTorch DataLoaders
-├── fine_tuning.py            # Supervised fine-tuning script with validation & evaluation
-├── grad_cam.py               # Memory-safe Vision Transformer Grad-CAM implementation
-├── infer.py                  # Standalone inference and explainability CLI
-├── pre_training.py           # Self-supervised Masked Image Modeling training script
+├── checkpointing.py          # Safe checkpoint & model-bundle management (weights_only=True)
+├── dataloaders.py            # Shared augmentation/eval transforms and PyTorch DataLoaders
+├── fine_tuning.py            # Supervised fine-tuning CLI with best-checkpoint selection & eval
+├── grad_cam.py               # ViT Grad-CAM and gradient-weighted Attention Rollout
+├── infer.py                  # Single-image and batch inference + explainability CLI
+├── pre_training.py           # Self-supervised Masked Image Modeling training CLI
+├── train_utils.py            # Seeding, AdamW parameter groups, warmup+cosine LR, grad clipping
 ├── vision_transformer.py     # ViT architecture (PatchEmbedding, Encoder, Decoder, MIMHead, Classifier)
 ├── visualization.py          # Real-time patch reconstruction and loss visualizer
+├── tests/                    # Pytest unit test suite
 ├── requirements.txt          # Python dependencies
+├── requirements-dev.txt      # Development/test dependencies
+├── LICENSE
 └── README.md
 ```
 
@@ -116,8 +120,10 @@ Vision-Transformer-for-DeepFake-Detection/
 Pretrains the Vision Transformer on unlabelled face images using Masked Image Modeling (75% random patch masking).
 
 ```bash
-python pre_training.py
+python pre_training.py --epochs 4 --batch_size 120 --lr 1e-4
 ```
+
+Optional CLI flags include `--data_dir`, `--weight_decay`, `--mask_ratio`, `--norm_pix`, `--projection_head_mode {linear,conv}`, `--vis_every`, `--resume`, `--checkpoint_path`, `--seed`, and `--num_workers`.
 
 #### Key Configuration (`pre_training.py`):
 ```python
@@ -130,16 +136,18 @@ class Config:
     num_heads = 14
     mask_ratio = 0.75
     projection_head_mode = "linear"
+    learning_rate = 1e-4
 ```
 
 #### Expected Outcomes of Stage 1:
-1. **Learned Representations**: The encoder learns robust geometric and facial semantics by reconstructing the 75% missing pixels through the 2-layer transformer decoder.
-2. **Reconstruction Visualizations**: Saved to `visualizations/recon_step_*.png` every 250 steps:
+1. **Learned Representations**: The encoder learns robust geometric and facial semantics by reconstructing the 75% missing pixels through the 2-layer transformer decoder with warmup + cosine LR decay and gradient clipping.
+2. **Reconstruction Visualizations**: Saved to `visualizations/recon_step_*.png` every 250 steps (2×3 grid):
    - Panel 1: Original input face
    - Panel 2: Reconstructed image patches
-   - Panel 3: Difference/error heatmaps
+   - Panel 3: Mean absolute difference heatmap
    - Panel 4: True patch mask (white = masked tokens)
    - Panel 5: Pixel value distribution histogram
+   - Panel 6: Step, loss, and prediction value range summary
 3. **Loss Progression**: `visualizations/loss_curve_step_*.png` tracking MSE convergence.
 4. **Saved Weights**: `models/Spatial_Only_More_than_Base_PreTrained_4.pth`.
 
@@ -150,73 +158,80 @@ class Config:
 Transfers the pretrained backbone onto the Deepfake Detection Challenge (DFDC) dataset.
 
 ```bash
-python fine_tuning.py
+python fine_tuning.py --epochs 15 --batch_size 64 --lr 1e-5 --unfreeze_layers 4
 ```
+
+Optional CLI flags include `--data_dir`, `--weight_decay`, `--pretrained_path`, `--weighted_loss`, `--resume`, `--checkpoint_path`, `--seed`, and `--num_workers`.
 
 #### Transfer Learning Strategy:
 1. **Load Pretrained Weights**: Imports spatial patch embeddings and early encoder layers.
 2. **Class Token Injection**: Appends a learnable classification token to the sequence with position embeddings.
-3. **Layer Freezing**: Freezes the first 8 transformer blocks to preserve general face features; unfreezes the top 4 layers for task-specific manipulation detection.
-4. **Head Training**: Trains a LayerNorm + Linear binary classification head from scratch.
+3. **Layer Freezing**: Freezes the first 8 transformer blocks before optimizer initialization; unfreezes the top 4 layers for task-specific manipulation detection.
+4. **Head Training**: Trains a LayerNorm + Linear binary classification head with warmup + cosine LR scheduling and best-validation checkpoint tracking.
 
 #### Key Configuration (`fine_tuning.py`):
 ```python
 class Config:
     batch_size = 64
     epoch = 15
-    learning_rate = 0.00001
+    learning_rate = 1e-5
     unfreezed_transformer_layers = 4
     pretrained_model_state_dict = 'Spatial_Only_More_than_Base_PreTrained_4.pth'
     resume_training = False
 ```
 
 #### Expected Outcomes of Stage 2:
-1. **Validation Feedback**: Per-epoch validation loss and accuracy evaluated deterministically (no augmentations, deterministic `Resize` + `CenterCrop`).
-2. **Final Fine-Tuned Model**: `models/More_than_Base_Finetuned_15_Last_4.pt`.
-3. **Comprehensive Evaluation**: Automatic execution of test evaluation outputting:
+1. **Validation Feedback**: Per-epoch validation loss and accuracy evaluated deterministically (aspect-preserving `Resize` + `CenterCrop`).
+2. **Saved Models**: Saves the best-validation bundle to `models/More_than_Base_Finetuned_15_Last_4_best.pt` and the final epoch bundle to `models/More_than_Base_Finetuned_15_Last_4.pt` (including model config and `class_to_idx`).
+3. **Comprehensive Evaluation**: Automatically loads the best-validation checkpoint and runs test evaluation outputting:
    - Test Accuracy and Loss
-   - Precision, Recall, and F1-Scores for both FAKE and REAL categories
+   - Precision, Recall, and F1-Scores for each class
    - Confusion Matrix
-   - Dual ROC-AUC scores for manipulation detection
+   - Per-class ROC-AUC scores
 
 ---
 
 ### Stage 3: Inference & Explainability with Grad-CAM
 
-Runs prediction on any input image and produces interpretability visual maps highlighting why the model made its decision.
+Runs prediction on a single image or a directory of images and produces interpretability visual maps highlighting why the model made its decision.
 
 ```bash
-python infer.py --image example_images/suspicious_image.jpg --model_path models/More_than_Base_Finetuned_15_Last_4.pt
+python infer.py --image example_images/real.jpg --model_path models/More_than_Base_Finetuned_15_Last_4.pt
 ```
 
 #### Additional CLI Flags:
-- `--explain_fake`: Force Grad-CAM to highlight suspicious/manipulated facial features (Class 0) even if predicted REAL.
-- `--image`: Path to any JPEG/PNG image.
-- `--model_path`: Path to saved model checkpoint.
+- `--image`: Path to a JPEG/PNG image or a directory of images for batch inference.
+- `--model_path`: Path to saved model bundle or state dict.
+- `--cam_method`: Explainability method (`grad_cam` or `attention_rollout`).
+- `--explain_fake`: Force explainability map to highlight suspicious/manipulated facial features (`FAKE`) even if predicted `REAL`.
+- `--output_dir`: Directory where visualization images are saved (default: `results`).
+- `--no_vis`: Skip generating visualization plots for faster batch predictions.
+- `--json_out`: Optional path to export prediction results as JSON.
 
 #### Python API Integration:
 ```python
-import torch
+import checkpointing
 import vision_transformer
 from infer import predict_and_save
 
-# Initialize architecture
-model = vision_transformer.ViT(
-    embedding_dim=896,
-    num_heads=14,
-    num_transformer_layers=12,
-    phase='finetuning',
-    num_classes=2
+state_dict, saved_config, class_to_idx = checkpointing.load_model_bundle(
+    'models/More_than_Base_Finetuned_15_Last_4.pt', map_location='cpu'
 )
+cfg = saved_config or {}
+model = vision_transformer.ViT(
+    img_size=cfg.get('img_size', 224),
+    patch_size=cfg.get('patch_size', 16),
+    embedding_dim=cfg.get('embedding_dim', 896),
+    num_heads=cfg.get('num_heads', 14),
+    num_transformer_layers=cfg.get('num_transformer_layers', 12),
+    phase='finetuning',
+    num_classes=cfg.get('num_classes', 2),
+)
+model.load_state_dict_compat(state_dict)
 
-# Load weights
-state_dict = torch.load('models/More_than_Base_Finetuned_15_Last_4.pt', map_location='cpu')
-model.load_state_dict(state_dict)
-
-# Predict & visualize
 prediction, confidence, probabilities, cam, output_path = predict_and_save(
-    model, 
-    image_path='example_images/suspicious_image.jpg'
+    model,
+    image_path='example_images/real.jpg'
 )
 
 print(f"Outcome: {prediction} with {confidence * 100:.2f}% confidence")
@@ -284,6 +299,17 @@ start_epoch, current_step, loss, model, optimizer, scaler = checkpointing.load_c
     checkpoint_path='checkpoints/checkpoint_epoch_5.pth',
     map_location='cuda'
 )
+```
+
+---
+
+## Running Tests
+
+Install dev dependencies and run the unit test suite:
+
+```bash
+pip install -r requirements-dev.txt
+pytest -v
 ```
 
 ---

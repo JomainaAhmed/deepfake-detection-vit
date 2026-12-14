@@ -3,6 +3,7 @@ __pycache__/
 *.py[cod]
 *.class
 *.ipynb_checkpoints
+.pytest_cache/
 
 # Model weights & Checkpoints (large binary files)
 *.pt
